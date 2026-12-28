@@ -1,358 +1,204 @@
-const API_BASE = "http://127.0.0.1:17431";
+// Adds fill and generate buttons beside password boxes, and offers to save logins.
+// Everything it draws lives in a closed shadow root, and it ignores clicks that a script faked,
+// so the page can't press these buttons or read what they show.
+const ERRORS = {
+  not_paired: "Connect the extension first: click its icon.",
+  locked: "Unlock your vault first.",
+  app_closed: "Open the Password Vault app first.",
+  insecure_page: "This page isn't secure, so nothing was saved."
+};
 
-let injectedIcon = null;
-let injectedGenerateBtn = null;
-let saveBanner = null;
-let lastUrl = location.href;
-let debounceTimer = null;
-let knownSavedPassword = null;
-let lastCaptureAt = 0;
+const STYLE = `
+  :host { all: initial; }
+  * { box-sizing: border-box; font-family: "Segoe UI", Arial, sans-serif; }
+  .tools { position: fixed; display: flex; gap: 6px; }
+  button { cursor: pointer; border-radius: 6px; border: 1px solid #7aa2f7; background: #24283b;
+    color: #c0caf5; font-size: 13px; padding: 5px 8px; }
+  button:focus-visible, input:focus-visible { outline: 2px solid #7aa2f7; outline-offset: 2px; }
+  .menu { position: fixed; min-width: 180px; padding: 6px; background: #24283b;
+    border: 1px solid #2f334d; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+  .menu button { display: block; width: 100%; border: 0; text-align: left; padding: 8px 10px; }
+  .menu button:hover { background: #2f334d; }
+  .banner { position: fixed; top: 16px; right: 16px; width: 270px; padding: 14px; color: #c0caf5;
+    background: #24283b; border: 1px solid #2f334d; border-radius: 10px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.5); font-size: 13px; }
+  .banner strong { color: #fff; }
+  .banner input { width: 100%; margin: 8px 0 10px; padding: 6px 8px; background: #1f2335;
+    border: 1px solid #2f334d; border-radius: 6px; color: #c0caf5; }
+  .row { display: flex; gap: 8px; }
+  .row button { flex: 1; }
+  .primary { background: #7aa2f7; color: #1a1b26; font-weight: bold; }
+  .status { min-height: 16px; margin-top: 6px; font-size: 12px; }
+`;
 
-function generatePassword(length = 12) {
-  const upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-  const lower = "abcdefghijklmnopqrstuvwxyz";
-  const digits = "0123456789";
-  const symbols = "!@#$()";
-  const all = upper + lower + digits + symbols;
+let host, root, field, tools, menu, banner, timer;
+let filledPassword = null;
+let lastCapture = 0;
 
-  function rand(max) {
-    const arr = new Uint32Array(1);
-    crypto.getRandomValues(arr);
-    return arr[0] % max;
+const ask = message => chrome.runtime.sendMessage(message).catch(() => ({ error: "app_closed" }));
+
+function element(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+function button(label, title, onClick, className = "") {
+  const node = element("button", { type: "button", textContent: label, title, className });
+  node.addEventListener("click", event => {
+    event.stopPropagation();
+    if (event.isTrusted) onClick();
+  });
+  return node;
+}
+
+function ensureRoot() {
+  if (host?.isConnected) return;
+  host = element("div");
+  host.style.cssText = "position:fixed;top:0;left:0;z-index:2147483647";
+  root = host.attachShadow({ mode: "closed" });
+  root.append(element("style", { textContent: STYLE }));
+  document.documentElement.append(host);
+}
+
+function setValue(input, value) {
+  // React and similar libraries only notice changes made through the original setter.
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function usernameFieldFor(passwordField) {
+  const scope = passwordField.closest("form") || document;
+  const inputs = [...scope.querySelectorAll('input[type="text"], input[type="email"], input:not([type])')];
+  const named = inputs.find(input => /user|email|login/i.test(
+    `${input.name} ${input.id} ${input.autocomplete} ${input.placeholder}`));
+  return named || inputs[0] || null;
+}
+
+function place() {
+  if (!tools || !field) return;
+  const box = field.getBoundingClientRect();
+  tools.hidden = !field.isConnected || box.width === 0;
+  tools.style.top = `${box.top + box.height / 2 - 14}px`;
+  tools.style.left = `${Math.min(box.right + 6, innerWidth - 90)}px`;
+}
+
+function closeMenu() {
+  menu?.remove();
+  menu = null;
+}
+
+function openMenu(logins) {
+  if (menu) return closeMenu();
+  menu = element("div", { className: "menu" });
+  for (const login of logins) {
+    menu.append(button(login.username, `Fill the login for ${login.site}`, async () => {
+      closeMenu();
+      const result = await ask({ type: "fill", id: login.id });
+      if (result.error) return showBanner(ERRORS[result.error] || "Couldn't fill this login.");
+      const username = usernameFieldFor(field);
+      if (username) setValue(username, result.username);
+      setValue(field, result.password);
+      filledPassword = result.password;
+    }));
   }
+  const box = field.getBoundingClientRect();
+  menu.style.top = `${box.bottom + 6}px`;
+  menu.style.left = `${Math.max(8, Math.min(box.left, innerWidth - 200))}px`;
+  root.append(menu);
+}
 
-  const chars = [
-    upper[rand(upper.length)],
-    lower[rand(lower.length)],
-    digits[rand(digits.length)],
-    symbols[rand(symbols.length)]
-  ];
-  for (let i = 4; i < length; i++) chars.push(all[rand(all.length)]);
+function showBanner(message) {
+  ensureRoot();
+  banner?.remove();
+  const current = element("div", { className: "banner", role: "status" }, message);
+  banner = current;
+  root.append(current);
+  setTimeout(() => current.remove(), 4000);
+}
 
-  for (let i = chars.length - 1; i > 0; i--) {
-    const j = rand(i + 1);
-    [chars[i], chars[j]] = [chars[j], chars[i]];
+function offerToSave(password, username) {
+  ensureRoot();
+  banner?.remove();
+  const name = element("input", { value: username, placeholder: "Username", ariaLabel: "Username" });
+  const status = element("div", { className: "status", role: "status" });
+  const current = element("div", { className: "banner" },
+    element("strong", { textContent: `Save this login for ${location.hostname}?` }), name,
+    element("div", { className: "row" },
+      button("Save", "Save to your vault", async () => {
+        const result = await ask({ type: "save", username: name.value.trim(), password });
+        if (result.error) {
+          status.textContent = ERRORS[result.error] || "Enter a username first.";
+          return;
+        }
+        filledPassword = password;
+        status.textContent = "Saved.";
+        setTimeout(() => current.remove(), 1000);
+      }, "primary"),
+      button("Not now", "Close", () => current.remove())),
+    status);
+  banner = current;
+  root.append(current);
+}
+
+function capture() {
+  if (!field || Date.now() - lastCapture < 500) return;
+  lastCapture = Date.now();
+  const password = field.value;
+  const username = usernameFieldFor(field)?.value.trim();
+  if (password && username && password !== filledPassword) offerToSave(password, username);
+}
+
+async function check() {
+  const found = document.querySelector('input[type="password"]');
+  if (found === field && tools?.isConnected) return place();
+  tools?.remove();
+  closeMenu();
+  tools = null;
+  field = found;
+  if (!found) return;
+
+  const logins = await ask({ type: "logins" });
+  if (field !== found || logins.error) return; // the page moved on, or the vault is locked or closed
+
+  ensureRoot();
+  tools = element("div", { className: "tools" });
+  if (logins.length) tools.append(button("\u{1F511}", "Fill a saved login", () => openMenu(logins)));
+  tools.append(button("\u2728", "Generate a strong password", () => {
+    const password = generatePassword();
+    setValue(field, password);
+    offerToSave(password, usernameFieldFor(field)?.value.trim() || "");
+  }));
+  root.append(tools);
+  place();
+
+  if (!found.dataset.vaultWatched) {
+    found.dataset.vaultWatched = "true";
+    found.closest("form")?.addEventListener("submit", capture, true);
+    found.addEventListener("keydown", event => event.key === "Enter" && capture());
   }
-  return chars.join("");
 }
 
-function getHostname() {
-  return location.hostname;
-}
-
-function setNativeValue(element, value) {
-  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value").set;
-  setter.call(element, value);
-  element.dispatchEvent(new Event("input", { bubbles: true }));
-  element.dispatchEvent(new Event("change", { bubbles: true }));
-}
-
-function findUsernameField(passwordField) {
-  const form = passwordField.closest("form");
-  const scope = form || document;
-  const candidates = Array.from(scope.querySelectorAll('input[type="text"], input[type="email"], input:not([type])'));
-  for (const input of candidates) {
-    const attrs = `${input.name} ${input.id} ${input.autocomplete} ${input.placeholder}`.toLowerCase();
-    if (["username", "email", "user", "login"].some(k => attrs.includes(k))) return input;
-  }
-  return candidates[0] || null;
-}
-
-function simplifySiteName(hostname) {
-  return hostname.replace(/^www\./, "").split(".")[0];
-}
-
-function escapeHtml(str) {
-  const div = document.createElement("div");
-  div.textContent = str;
-  return div.innerHTML;
-}
-
-async function checkForSavedLogin() {
-  removeAll();
-
-  const passwordField = document.querySelector('input[type="password"]');
-  if (!passwordField) return;
-
-  let statusRes;
-  try {
-    statusRes = await fetch(`${API_BASE}/status`);
-  } catch (e) {
-    return;
-  }
-  const status = await statusRes.json();
-  if (!status.unlocked) return;
-
-  let entries = [];
-  try {
-    const res = await fetch(`${API_BASE}/passwords?site=${encodeURIComponent(getHostname())}`);
-    const data = await res.json();
-    if (Array.isArray(data)) entries = data;
-  } catch (e) {
-    entries = [];
-  }
-
-  let offset = 0;
-  if (entries.length > 0) {
-    injectKeyIcon(passwordField, entries, offset);
-    offset++;
-  }
-  injectGenerateIcon(passwordField, offset);
-
-  attachSubmitCapture(passwordField);
-}
-
-function injectKeyIcon(passwordField, entries, offset) {
-  const icon = makeFloatingIcon("\u{1F511}", "Fill saved login", passwordField, offset);
-  icon.addEventListener("click", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    showEntryMenu(icon, passwordField, entries);
-  });
-  injectedIcon = icon;
-}
-
-function injectGenerateIcon(passwordField, offset) {
-  const icon = makeFloatingIcon("\u2728", "Generate a strong password", passwordField, offset);
-  icon.addEventListener("click", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const newPassword = generatePassword(12);
-    setNativeValue(passwordField, newPassword);
-    showSaveBanner(passwordField, newPassword);
-  });
-  injectedGenerateBtn = icon;
-}
-
-function makeFloatingIcon(symbol, title, field, offsetIndex) {
-  const icon = document.createElement("div");
-  icon.textContent = symbol;
-  icon.title = title;
-  Object.assign(icon.style, {
-    position: "absolute",
-    cursor: "pointer",
-    fontSize: "16px",
-    zIndex: "999999",
-    background: "#24283b",
-    border: "1px solid #7aa2f7",
-    borderRadius: "6px",
-    padding: "2px 6px",
-    boxShadow: "0 0 8px rgba(122,162,247,0.5)"
-  });
-  positionIcon(icon, field, offsetIndex);
-  document.body.appendChild(icon);
-
-  const reposition = () => positionIcon(icon, field, offsetIndex);
-  window.addEventListener("scroll", reposition, true);
-  window.addEventListener("resize", reposition);
-  return icon;
-}
-
-function positionIcon(icon, field, offsetIndex) {
-  const rect = field.getBoundingClientRect();
-  icon.style.top = `${window.scrollY + rect.top + (rect.height / 2) - 11}px`;
-  icon.style.left = `${window.scrollX + rect.right + 6 + (offsetIndex * 34)}px`;
-}
-
-function showEntryMenu(icon, passwordField, entries) {
-  removeMenu();
-  const menu = document.createElement("div");
-  menu.id = "pwvault-menu";
-  Object.assign(menu.style, {
-    position: "absolute",
-    zIndex: "1000000",
-    background: "#24283b",
-    border: "1px solid #2f334d",
-    borderRadius: "8px",
-    boxShadow: "0 8px 24px rgba(0,0,0,0.4)",
-    padding: "6px",
-    minWidth: "180px",
-    fontFamily: "Arial, sans-serif"
-  });
-  const rect = icon.getBoundingClientRect();
-  menu.style.top = `${window.scrollY + rect.bottom + 4}px`;
-  menu.style.left = `${window.scrollX + rect.left}px`;
-
-  entries.forEach(entry => {
-    const item = document.createElement("div");
-    item.textContent = entry.username;
-    Object.assign(item.style, {
-      padding: "8px 10px",
-      cursor: "pointer",
-      color: "#c0caf5",
-      fontSize: "13px",
-      borderRadius: "5px"
-    });
-    item.addEventListener("mouseenter", () => item.style.background = "#2f334d");
-    item.addEventListener("mouseleave", () => item.style.background = "transparent");
-    item.addEventListener("click", () => {
-      const usernameField = findUsernameField(passwordField);
-      if (usernameField) setNativeValue(usernameField, entry.username);
-      setNativeValue(passwordField, entry.password);
-      knownSavedPassword = entry.password;
-      removeMenu();
-    });
-    menu.appendChild(item);
-  });
-
-  document.body.appendChild(menu);
-  setTimeout(() => document.addEventListener("click", outsideClickListener), 0);
-}
-
-function outsideClickListener(e) {
-  const menu = document.getElementById("pwvault-menu");
-  if (menu && !menu.contains(e.target)) removeMenu();
-}
-
-function removeMenu() {
-  const menu = document.getElementById("pwvault-menu");
-  if (menu) menu.remove();
-  document.removeEventListener("click", outsideClickListener);
-}
-
-function removeAll() {
-  if (injectedIcon) { injectedIcon.remove(); injectedIcon = null; }
-  if (injectedGenerateBtn) { injectedGenerateBtn.remove(); injectedGenerateBtn = null; }
-  removeMenu();
-}
-
-function attachSubmitCapture(passwordField) {
-  if (passwordField.dataset.pwvaultCaptureAttached) return;
-  passwordField.dataset.pwvaultCaptureAttached = "true";
-
-  const form = passwordField.closest("form");
-  if (form && !form.dataset.pwvaultCaptureAttached) {
-    form.dataset.pwvaultCaptureAttached = "true";
-    form.addEventListener("submit", () => captureAndOfferSave(passwordField), true);
-  }
-
-  passwordField.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") captureAndOfferSave(passwordField);
-  });
-}
-
-function captureAndOfferSave(passwordField) {
-  const now = Date.now();
-  if (now - lastCaptureAt < 500) return;
-  lastCaptureAt = now;
-
-  const password = passwordField.value;
-  if (!password || password === knownSavedPassword) return;
-
-  const usernameField = findUsernameField(passwordField);
-  const username = usernameField ? usernameField.value : "";
-  if (!username) return;
-
-  setTimeout(() => showSaveBanner(passwordField, password, username), 50);
-}
-
-function showSaveBanner(passwordField, password, prefilledUsername) {
-  if (saveBanner) saveBanner.remove();
-
-  const usernameField = findUsernameField(passwordField);
-  const defaultUsername = prefilledUsername || (usernameField ? usernameField.value : "");
-  const defaultSite = simplifySiteName(getHostname());
-
-  const banner = document.createElement("div");
-  banner.id = "pwvault-banner";
-  Object.assign(banner.style, {
-    position: "fixed",
-    top: "16px",
-    right: "16px",
-    zIndex: "1000001",
-    background: "#24283b",
-    border: "1px solid #2f334d",
-    borderRadius: "10px",
-    boxShadow: "0 8px 24px rgba(0,0,0,0.5)",
-    padding: "14px",
-    width: "260px",
-    fontFamily: "Arial, sans-serif",
-    color: "#c0caf5"
-  });
-
-  banner.innerHTML = `
-    <div style="font-size:13px;font-weight:bold;color:#fff;margin-bottom:8px;">Save to Password Vault?</div>
-    <input id="pwvault-site" type="text" value="${escapeHtml(defaultSite)}" placeholder="Site name"
-      style="width:100%;box-sizing:border-box;margin-bottom:6px;padding:6px 8px;background:#1f2335;border:1px solid #2f334d;border-radius:6px;color:#c0caf5;font-size:12px;" />
-    <input id="pwvault-username" type="text" value="${escapeHtml(defaultUsername)}" placeholder="Username"
-      style="width:100%;box-sizing:border-box;margin-bottom:10px;padding:6px 8px;background:#1f2335;border:1px solid #2f334d;border-radius:6px;color:#c0caf5;font-size:12px;" />
-    <div style="display:flex;gap:8px;">
-      <button id="pwvault-save" style="flex:1;background:#7aa2f7;color:#1a1b26;border:none;border-radius:6px;padding:7px;font-size:12px;font-weight:bold;cursor:pointer;">Save</button>
-      <button id="pwvault-dismiss" style="flex:1;background:transparent;color:#9aa5ce;border:1px solid #2f334d;border-radius:6px;padding:7px;font-size:12px;cursor:pointer;">Not now</button>
-    </div>
-    <div id="pwvault-banner-status" style="font-size:11px;margin-top:6px;"></div>
-  `;
-
-  document.body.appendChild(banner);
-  saveBanner = banner;
-
-  document.getElementById("pwvault-dismiss").addEventListener("click", () => {
-    banner.remove();
-    saveBanner = null;
-  });
-
-  document.getElementById("pwvault-save").addEventListener("click", async () => {
-    const site = document.getElementById("pwvault-site").value.trim();
-    const username = document.getElementById("pwvault-username").value.trim();
-    const statusDiv = document.getElementById("pwvault-banner-status");
-
-    if (!site || !username) {
-      statusDiv.textContent = "Site and username required.";
-      statusDiv.style.color = "#f7768e";
-      return;
-    }
-
-    try {
-      const res = await fetch(`${API_BASE}/save`, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: `site=${encodeURIComponent(site)}&username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}`
-      });
-      const data = await res.json();
-      if (data.error) {
-        statusDiv.textContent = data.error === "locked" ? "Unlock your vault first." : "Failed: " + data.error;
-        statusDiv.style.color = "#f7768e";
-        return;
-      }
-      statusDiv.textContent = "Saved!";
-      statusDiv.style.color = "#9ece6a";
-      knownSavedPassword = password;
-      setTimeout(() => {
-        banner.remove();
-        saveBanner = null;
-      }, 1000);
-    } catch (e) {
-      statusDiv.textContent = "Can't reach the desktop app.";
-      statusDiv.style.color = "#f7768e";
-    }
-  });
-}
-
-chrome.runtime.onMessage.addListener((message) => {
-  if (message.type !== "FILL_CREDENTIALS") return;
-  const passwordField = document.querySelector('input[type="password"]');
-  if (!passwordField) return;
-  const usernameField = findUsernameField(passwordField);
-  if (usernameField) setNativeValue(usernameField, message.username);
-  setNativeValue(passwordField, message.password);
-  knownSavedPassword = message.password;
+// Fill requests from the popup go through the same background check, so no password is in the message.
+chrome.runtime.onMessage.addListener(async message => {
+  if (message.type !== "fill_from_popup" || !field) return;
+  const result = await ask({ type: "fill", id: message.id });
+  if (result.error) return;
+  const username = usernameFieldFor(field);
+  if (username) setValue(username, result.username);
+  setValue(field, result.password);
+  filledPassword = result.password;
 });
 
-function scheduleCheck() {
-  clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(checkForSavedLogin, 400);
+function schedule() {
+  clearTimeout(timer);
+  timer = setTimeout(check, 300);
 }
 
-checkForSavedLogin();
-
-const observer = new MutationObserver(() => {
-  if (location.href !== lastUrl) {
-    lastUrl = location.href;
-    scheduleCheck();
-  } else if ((!injectedIcon && !injectedGenerateBtn) ||
-             (injectedIcon && !document.body.contains(injectedIcon)) ||
-             (injectedGenerateBtn && !document.body.contains(injectedGenerateBtn))) {
-    scheduleCheck();
-  }
-});
-observer.observe(document.body, { childList: true, subtree: true });
+check();
+new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
+addEventListener("scroll", place, true);
+addEventListener("resize", place);
+addEventListener("focus", () => { if (!tools) { field = null; schedule(); } });
+document.addEventListener("click", event => { if (event.target !== host) closeMenu(); });

@@ -1,0 +1,54 @@
+name: Checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Compile the app and run the security tests
+        run: mvn --batch-mode --no-transfer-progress verify
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: mvn --batch-mode --no-transfer-progress test-compile
+      - name: Test the extension in Chromium
+        working-directory: browser-test
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npm test
+      - name: Open the desktop app, create a vault and save a login
+        run: |
+          sudo apt-get install -y -qq xvfb xdotool imagemagick libgtk-3-0t64 > /dev/null
+          xvfb-run -s '-screen 0 1000x700x24' bash browser-test/desktop-smoke.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-screenshots
+          path: screenshots/

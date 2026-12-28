@@ -1,52 +1,84 @@
-# Cloud Password Vault
+# Password Vault
 
-A zero-knowledge password manager built with Java. Passwords are encrypted client-side with AES-256-GCM before ever leaving the machine, so the cloud only ever stores ciphertext. Includes a JavaFX desktop app, a local REST API, and a Chrome extension with autofill and credential capture.
+A password manager with a Java desktop app and a Chrome extension. Logins are encrypted on your computer before they are saved, so the storage, whether AWS DynamoDB or a local file, never holds a readable site, username or password.
 
-## Architecture
+[![Checks](https://github.com/Nabeelfarooqi/password-vault/actions/workflows/checks.yml/badge.svg)](https://github.com/Nabeelfarooqi/password-vault/actions/workflows/checks.yml)
 
-Chrome Extension → Local API (127.0.0.1:17431) → JavaFX Desktop App → AWS DynamoDB
+![The unlocked vault with three saved logins](docs/vault.png)
 
-All encryption and decryption happens in the desktop app. The encryption key is derived from the user's master password using PBKDF2 (65,536 iterations, SHA-256) with a unique random salt per entry. AWS stores only encrypted blobs and can never read a password. The master password itself is never stored; it is verified via an encrypted check token.
+## The bug that shaped version 3
 
-## Features
+The extension talks to the desktop app through a small web server on `127.0.0.1`. Version 2 answered every request and sent `Access-Control-Allow-Origin: *`. Any website could send requests to that address too, so while the vault was unlocked, a page could ask for `/passwords?site=com` and read the replies.
 
-**Desktop app (JavaFX)**
-- Master password unlock with attempt limits and animated feedback
-- Save existing passwords or generate cryptographically secure ones (SecureRandom)
-- Search, reveal/hide toggle, per-entry copy, and one-click Open to launch each site's login page
-- Dark themed UI with CSS styling and animations
+Version 3 closes that hole in layers:
 
-**Chrome extension**
-- Detects login forms and injects fill and generate icons next to password fields
-- Autofills saved credentials for the current site
-- Captures submitted logins and offers to save them
-- In-popup credential management with site auto-detection
+| Layer | What it stops |
+| --- | --- |
+| A 256-bit pairing code on every request | Anything that isn't your extension |
+| Requests from web pages are refused, and no CORS headers are sent | A page reading a reply |
+| The `Host` header must be exactly `127.0.0.1:17431` | DNS rebinding |
+| Listing logins returns usernames only | Handing out passwords nobody asked for |
+| A password is released for one login, and only to its own domain over HTTPS | Lookalikes such as `github.com.evil.example` |
+| Buttons live in a closed shadow root and ignore scripted clicks | A page pressing "fill" for you |
 
-**Security**
-- AES-256-GCM authenticated encryption with tamper detection
-- Unique salt and IV per encrypted entry
-- AWS IAM least-privilege policy scoped to a single DynamoDB table and only the four actions used (GetItem, PutItem, DeleteItem, Scan)
-- Local API bound to 127.0.0.1 only
-- AWS credentials stored in the standard AWS credentials file, never in code or the repository
+[The browser test](browser-test/extension.test.mjs) loads the extension in Chromium and runs the attack against it on every push.
 
-## Tech Stack
+## How it works
 
-Java 21, JavaFX 21, AWS SDK for Java v2 (DynamoDB), Maven, JDK built-in HTTP server, Chrome Extension (Manifest V3), AES-256-GCM with PBKDF2WithHmacSHA256 key derivation
+```mermaid
+flowchart LR
+    page[Web page] -. no access .-x api
+    content[Extension on the page] -->|usernames, one chosen password| worker[Extension background]
+    worker -->|pairing code| api[Local API 127.0.0.1]
+    api --> app[Desktop app: encrypts and decrypts]
+    app -->|ciphertext only| store[(DynamoDB or local file)]
+```
 
-## Setup
+- **Encryption.** A random 256-bit key encrypts each login with AES-256-GCM. Your master password never leaves the app. PBKDF2 (600,000 rounds of HMAC-SHA256) turns it into a second key that protects the first one, so unlocking stays quick with many logins.
+- **Tamper detection.** Each record's ID is authenticated with its ciphertext. If someone with access to the storage edits a record, or swaps two of them, the vault refuses to open.
+- **Lockouts.** After five wrong master passwords, each further miss doubles the wait. The vault locks after five idle minutes, and copied passwords leave the clipboard after 30 seconds.
+- **AWS permissions.** The app needs `GetItem`, `PutItem`, `DeleteItem` and `Scan` on one table, and nothing else.
 
-1. Create a DynamoDB table named `PasswordVault` with partition key `id` (String)
-2. Create an IAM user with a least-privilege policy scoped to that table and generate access keys
-3. Place credentials in `~/.aws/credentials` and set your region in `~/.aws/config`
-4. In `pom.xml`, set the JavaFX classifier for your platform: `win`, `mac-aarch64`, `mac`, or `linux`
-5. Build and run:
+## Run it
 
-   mvn clean install
-   mvn javafx:run
+You need JDK 21 and Maven. AWS is optional.
 
-6. Load the extension: Chrome → chrome://extensions → Developer mode → Load unpacked → select the browser-extension folder
-7. The desktop app must be running and unlocked for the extension to fill or save credentials
+```bash
+git clone https://github.com/Nabeelfarooqi/password-vault.git
+cd password-vault
+mvn javafx:run
+```
 
-## Project History
+Without AWS credentials on the computer, the vault is saved in `~/.password-vault`.
 
-v1 was a Java Swing app storing passwords in a local SQLite database. v2 is a full rewrite: cloud storage on DynamoDB, client-side encryption, a JavaFX interface, and browser integration. The commit history reflects the migration.
+**Add the Chrome extension.** Open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and pick the `browser-extension` folder. In the desktop app choose **Connect Browser**, then paste the code into the extension.
+
+**Use DynamoDB.** Create a table named `PasswordVault` with a string partition key named `id`, and put credentials limited to the four actions above in `~/.aws/credentials`. The app then uses AWS by default.
+
+| Setting (environment variable) | Default |
+| --- | --- |
+| `VAULT_STORE` | `aws` if AWS credentials exist, otherwise `local` |
+| `VAULT_AWS_REGION`, `VAULT_AWS_TABLE` | `us-east-2`, `PasswordVault` |
+| `VAULT_HOME` | `~/.password-vault` |
+
+**Upgrading from version 2.** Unlock with your usual master password. The app saves an encrypted backup in `~/.password-vault`, then rewrites each login in the new format. An interrupted upgrade picks up where it stopped. Reload the extension and connect it once.
+
+## Tests
+
+```bash
+mvn verify                                          # encryption, storage, upgrade and API attack tests
+npm --prefix browser-test ci && npm --prefix browser-test test   # the extension in Chromium
+```
+
+GitHub also starts the real desktop app, creates a vault, saves logins and checks that the file on disk is unreadable.
+
+## Known limits
+
+- Malware running under your account can read an unlocked vault's memory. No password manager on the same computer fully prevents that.
+- Java strings can't be wiped on demand, so decrypted passwords can stay in memory for a while after locking.
+- A forgotten master password can't be recovered.
+- This is a personal project and has had no independent security audit.
+
+## History
+
+Version 1 was a Java Swing app with a plain SQLite file. Version 2 added encryption, DynamoDB, JavaFX and the extension. Version 3 fixed the local API, encrypted site names and usernames, and added the tests.
