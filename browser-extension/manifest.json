@@ -1,17 +1,17 @@
 {
   "manifest_version": 3,
-  "name": "My Password Vault",
-  "version": "1.0",
-  "description": "Autofill from your personal password vault",
-  "permissions": ["activeTab"],
-  "host_permissions": ["http://127.0.0.1/*"],
-  "action": {
-    "default_popup": "popup.html"
-  },
+  "name": "Password Vault",
+  "version": "3.0",
+  "description": "Fill and save logins with the Password Vault desktop app",
+  "minimum_chrome_version": "120",
+  "permissions": ["activeTab", "storage"],
+  "host_permissions": ["http://127.0.0.1:17431/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html" },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["content.js"],
+      "matches": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
+      "js": ["generator.js", "content.js"],
       "run_at": "document_idle"
     }
   ]

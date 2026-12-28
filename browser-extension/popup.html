@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <style>
@@ -81,26 +81,43 @@
   .status { font-size: 11px; margin-top: 4px; min-height: 14px; }
   .status.err { color: #f7768e; }
   .status.ok { color: #9ece6a; }
+  [hidden] { display: none !important; }
+  .entry-user { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  .entry { gap: 6px; }
   .muted { font-size: 12px; color: #565f89; font-style: italic; }
 </style>
 </head>
 <body>
 <h1>Password Vault</h1>
-<div class="site-tag" id="siteTag"></div>
+<div class="site-tag" id="site"></div>
+<div class="muted" id="note" role="status"></div>
 
-<div class="section-title">Saved logins</div>
-<div id="entries"><div class="muted">Loading...</div></div>
+<form id="pairForm">
+  <section id="pair" hidden>
+    <p class="site-tag">In the desktop app, choose <strong>Connect Browser</strong>, then paste the code here.</p>
+    <input id="pairCode" type="password" placeholder="Connection code" aria-label="Connection code" autocomplete="off" required />
+    <button style="width:100%;">Connect</button>
+    <div class="status" id="pairStatus" role="status"></div>
+  </section>
+</form>
 
-<div class="section-title">Add a login</div>
-<input id="addSite" type="text" placeholder="Site name" />
-<input id="addUsername" type="text" placeholder="Username" />
-<div class="password-row">
-  <input id="addPassword" type="text" placeholder="Password" />
-  <button class="ghost" id="genBtn" title="Generate a strong password">&#10024;</button>
-</div>
-<button id="saveBtn" style="width:100%;">Save to Vault</button>
-<div class="status" id="addStatus"></div>
+<section id="vault" hidden>
+  <div class="section-title">Saved logins</div>
+  <div id="entries" class="muted"></div>
 
+  <div class="section-title">Add a login for this site</div>
+  <form id="saveForm">
+    <input id="username" placeholder="Username" aria-label="Username" autocomplete="off" required />
+    <div class="password-row">
+      <input id="password" placeholder="Password" aria-label="Password" autocomplete="off" required />
+      <button type="button" class="ghost" id="generate" title="Generate a strong password">&#10024;</button>
+    </div>
+    <button style="width:100%;">Save to vault</button>
+    <div class="status" id="saveStatus" role="status"></div>
+  </form>
+</section>
+
+<script src="generator.js"></script>
 <script src="popup.js"></script>
 </body>
 </html>
