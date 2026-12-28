@@ -184,7 +184,7 @@ public class PasswordManagerApp extends Application {
     private void showCard(VBox card) {
         card.getStyleClass().add("card");
         card.setAlignment(Pos.CENTER);
-        card.setMaxWidth(300);
+        card.setMaxWidth(330);
         StackPane root = new StackPane(card);
         root.getStyleClass().add("root");
         root.setPadding(new Insets(40));
@@ -307,15 +307,15 @@ public class PasswordManagerApp extends Application {
         userField.getStyleClass().add("text-field");
 
         TextField passwordInput = new TextField();
-        passwordInput.setPromptText("Password (empty = generate)");
+        passwordInput.setPromptText("Password");
         passwordInput.getStyleClass().add("text-field");
-        Tooltip.install(passwordInput, new Tooltip("Type your existing password, or leave empty to auto-generate"));
+        Tooltip.install(passwordInput, new Tooltip("Type a password, or leave this empty and a strong one is created for you"));
 
-        Button diceButton = new Button("\uD83C\uDFB2");
-        diceButton.getStyleClass().add("icon-button");
-        Tooltip.install(diceButton, new Tooltip("Generate a strong password"));
-        addHoverScale(diceButton);
-        diceButton.setOnAction(e -> passwordInput.setText(PasswordGenerator.generate(PasswordGenerator.DEFAULT_LENGTH)));
+        Button generateButton = new Button("Generate");
+        generateButton.getStyleClass().add("icon-button");
+        Tooltip.install(generateButton, new Tooltip("Generate a strong password"));
+        addHoverScale(generateButton);
+        generateButton.setOnAction(e -> passwordInput.setText(PasswordGenerator.generate(PasswordGenerator.DEFAULT_LENGTH)));
 
         Button saveButton = new Button("Save");
         saveButton.getStyleClass().add("primary-button");
@@ -479,7 +479,7 @@ public class PasswordManagerApp extends Application {
             showError(statusLabel, browserStatus);
         }
 
-        HBox passwordBox = new HBox(6, passwordInput, diceButton);
+        HBox passwordBox = new HBox(6, passwordInput, generateButton);
         passwordBox.setAlignment(Pos.CENTER_LEFT);
         HBox.setHgrow(passwordInput, Priority.ALWAYS);
 
@@ -496,7 +496,7 @@ public class PasswordManagerApp extends Application {
         root.setPadding(new Insets(24));
         VBox.setVgrow(table, Priority.ALWAYS);
 
-        primaryStage.setWidth(820);
+        primaryStage.setWidth(900);
         primaryStage.setHeight(600);
         scene.setRoot(root);
         fadeIn(root);
